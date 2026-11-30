@@ -17,7 +17,9 @@
 
 没有 conductor，beat / fade / voice 仍可独立使用；装了 conductor，也不会让它们变成子模块。
 
-## 本版本（v0.2.2，2026-11-27）
+## 本版本（v0.2.3，2026-11-30）
+
+> README 发现性补丁：增加「和其他小说工具的区别」段与选型页链接；功能与 0.2.2 相同。
 
 - **书身份隔离**：`cue_scope` / `/cue scope` 的 `init`、`add`、`bind`、`status`；`book.json` + `bookId`，run 落到 `books/<bookId>/runs/`。
 - **按 agent 注册**：`novel-conductor` 技能只在 `/cue on` 后进入当前会话；普通工作区会话看不到。
@@ -42,10 +44,9 @@
 - **会话头「故事总控」按钮**：点一下开/关，和 `/cue on|off` 是同一份实现。
 - `/cue status` 第一行报开关状态，没有工作区、没有 run 也能答。
 
+## 状态（0.2.3，发布版）
 
-## 状态（0.2.2，发布版）
-
-- 发布：npm **0.2.2**（registry 为准）；0.2.1 为上一版。
+- 发布：npm **0.2.3**（registry 为准）；0.2.2 为上一版。
 - 7 个工具：`cue_run` / `cue_step` / `cue_status` / `cue_scope` / `cue_locks` / `cue_tools` / `cue_call`。
 - 6 步 + 1 个等待态：`preflight → [await_author] → write → segment → verify → digest → close`。
 - 两种形态：`assist`（有基线插件）与 `solo`（一个都没有）。
@@ -184,6 +185,12 @@ npm run check        # node --check
 - `小说插件系列-conductor-v0.1-开工方案-2026-11-21.md`（Novel-gate 工作区 `docs/`）：本轮范围、切片与 gate。
 - `小说插件系列-conductor-v0.1-开发方案.md`（Novel-gate 工作区 `docs/`）：conductor v1.1 的原始设计。
 - `小说插件系列-五插件协作契约-v1.1.md`（Novel-gate 工作区 `docs/`）：理想契约，文档冻结、不建包。
+
+## 和其他小说工具的区别
+
+- conductor 管每章步骤与顺序（runbook）；beat 管剧情决策闸门；kit 原生包含总控/流程能力。
+- conductor 不写正文，也不改其他插件的记录。
+- **选型页**：<https://drizzlegig.github.io/dsh-novel-kit/>
 
 ## 共同作者
 
