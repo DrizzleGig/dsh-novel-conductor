@@ -6,7 +6,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { createHost, exec, fakeBeat, fakeFade, fakeVoice, result, writeFile } from '../test/helpers.mjs'
+import { beatSegment, verifiedStatus, createHost, exec, fakeBeat, fakeFade, fakeVoice, result, writeFile } from '../test/helpers.mjs'
 import { resumeRun, startRun, stepRun } from '../lib/run-machine.js'
 import { readReceipts, readRun } from '../lib/run-store.js'
 
@@ -15,7 +15,7 @@ const CHAPTER = 13
 const AGENT = 'acceptance-simulator'
 const TEXT = '他推开门，雪落在肩上。旧友站在灯下，没有说话。'
 const TEXT_HASH = 'sha256:' + createHash('sha256').update(TEXT).digest('hex')
-const HASH = 'ab'.repeat(32)
+const HASH = TEXT_HASH.slice(7)
 
 const cwd = await fs.mkdtemp(path.join(tmpdir(), 'conductor-acceptance-'))
 
@@ -27,7 +27,7 @@ const status = {
 const beat = fakeBeat({
   revision: 10,
   status,
-  artifacts: { 's-101': { found: true, kind: 'segment', revision: 11, revisionId: 'r-11', hash: HASH, segment: { status: 'committed' } } },
+  artifacts: { 's-101': { found: true, kind: 'segment', revision: 11, revisionId: 'r-11', hash: HASH, segment: beatSegment('s-101', TEXT, '正文/第13章.md', CHAPTER) } },
 })
 const fade = fakeFade({ revision: 21, status: { book: BOOK, chapters: 13, cards: 2, revision: 21 }, artifacts: { 'digest:ch13:v1': { found: true, artifact: { id: 'digest:ch13:v1', revision: 21, hash: TEXT_HASH, integrity: 'verified' } } } })
 const voice = fakeVoice({ revision: 30 })
@@ -64,8 +64,9 @@ const segment = await stepRun(host.ctx, { cwd, runId: started.run.runId, agentId
 if (!segment.ok) throw new Error(`segment failed: ${segment.code}`)
 
 // verify
+Object.assign(status, verifiedStatus(TEXT))
 await host.emit(
-  exec('beat_verify', AGENT, { dir: cwd, book: BOOK, chapter: CHAPTER }, 'acc-verify'),
+  exec('beat_verify', AGENT, { text: TEXT, dir: cwd, book: BOOK, chapter: CHAPTER }, 'acc-verify'),
   result({ ok: true, verified: true, pass: true, revision: 12 }),
 )
 await host.emit(

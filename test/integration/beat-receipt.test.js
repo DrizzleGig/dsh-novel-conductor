@@ -25,7 +25,7 @@ async function beatFixture() {
     meta: { title: BOOK, genre: '', logline: '' },
     createdAt: AT,
     updatedAt: AT,
-    chapters: { 1: { decisionIds: ['b-1'] } },
+    chapters: { 1: { decisionIds: ['b-1'], status: 'verified', verifiedAt: AT } },
     decisions: [{
       id: 'b-1', chapter: 1, title: '是否救人', status: 'committed',
       chosen: { label: '救人' }, segmentId: 's-1', requestId: 'q-1',
@@ -94,7 +94,7 @@ test('真实 beat 服务：preflight 读到 revision/canon，segment 用 getArti
   assert.equal(segment.receipt.revision, 17)
 
   await host.emit(
-    exec('beat_verify', AGENT, { book: BOOK, chapter: 1 }, 'real-verify'),
+    exec('beat_verify', AGENT, { book: BOOK, chapter: 1, text: segmentText }, 'real-verify'),
     result({ ok: true, verified: true, pass: true, revision: 17 }),
   )
   const verify = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })

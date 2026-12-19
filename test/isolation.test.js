@@ -152,3 +152,33 @@ test('isolation：cue_locks 在无锁时返回 free', async () => {
   assert.equal(status.ok, true)
   assert.equal(status.state, 'free')
 })
+
+test('isolation：关闭总控时隐藏并拒绝受管调用，再次开启恢复本会话工具', async () => {
+  const host = makeHost(await workspace(), { agentId: 'switch-agent' })
+  const { agent } = host
+  const scoped = agent.ctx.get('tools')
+  const managed = ['cue_step', 'cue_call', 'beat_plan', 'voice_import', 'fic_import', 'memo_digest']
+  const masks = new Set()
+  scoped.names = who => {
+    assert.equal(who, agent)
+    return { restrictable: new Set([...managed, 'novel_query', 'read']) }
+  }
+  scoped.restrict = ({ deny }) => {
+    assert.deepEqual(deny, managed)
+    masks.add(deny)
+    return () => masks.delete(deny)
+  }
+  await apply(host.ctx)
+  const cmd = rawInput => host.commands[0].handler({ agent, rawInput })
+  const check = name => host.guards[0]({ name, agent, arguments: {} })
+  for (let i = 0; i < 2; i++) {
+    assert.equal(masks.size, 1)
+    for (const name of [...managed, 'fic_late']) assert.equal(check(name).info.code, 'conductor-off')
+    assert.equal(check('novel_query'), undefined)
+    await cmd('/cue on')
+    assert.equal(masks.size, 0)
+    assert.equal(check('cue_step'), undefined)
+    assert.equal(check('voice_import').info.code, 'unbound-book')
+    await cmd('/cue off')
+  }
+})

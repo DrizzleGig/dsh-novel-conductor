@@ -1,10 +1,23 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { apply } from '../index.js'
 
 export async function workspace(prefix = 'conductor-test-') {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix))
+}
+
+export function beatSegment(id, text = '他推开门。', file = '正文/第1章.md', chapter = 1) {
+  const hash = createHash('sha256').update(text).digest('hex')
+  return { id, hash, file, chapter, status: 'committed', offsetStart: 0, offsetEnd: text.length }
+}
+
+export function verifiedStatus(text = '他推开门。') {
+  return {
+    chapterState: 'verified',
+    chapterMeta: { status: 'verified', verifiedAt: new Date().toISOString(), verifiedBodyHash: createHash('sha256').update(text).digest('hex') },
+  }
 }
 
 export function fakeBeat({

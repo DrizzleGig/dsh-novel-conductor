@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createHost, exec, fakeBeat, result, workspace, writeFile } from './helpers.mjs'
+import { beatSegment, createHost, exec, fakeBeat, result, workspace, writeFile } from './helpers.mjs'
 
 const AGENT = 'agent-1'
 
@@ -96,8 +96,9 @@ test('工具：cue_run(abort) 结束 run；/cue status 能读', async () => {
 
 test('工具：收据经宿主 tools/result 进入 run，segment 能回查', async () => {
   const cwd = await workspace()
-  const hash = 'e'.repeat(64)
-  const beat = fakeBeat({ artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } } })
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
+  const beat = fakeBeat({ artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } } })
   const host = await createHost({ cwd, services: { novelBeat: beat } })
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }

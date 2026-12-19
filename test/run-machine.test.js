@@ -2,7 +2,7 @@ import test from 'node:test'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 
-import { createHost, exec, fakeBeat, fakeFade, fakeVoice, result, workspace, writeFile } from './helpers.mjs'
+import { beatSegment, verifiedStatus, createHost, exec, fakeBeat, fakeFade, fakeVoice, result, workspace, writeFile } from './helpers.mjs'
 import { planSteps, resumeRun, runSheet, startRun, statusView, stepRun } from '../lib/run-machine.js'
 import { readRun } from '../lib/run-store.js'
 import { enqueueRaw } from '../lib/receipt-bus.js'
@@ -84,9 +84,10 @@ test('assist：beat 有待拍板时停在 await_author，拍板后 resume 才写
 })
 
 test('beat 闭环：write → beat_segment 收据 → getArtifact 回查 → beat_verify → close', async () => {
-  const hash = 'a'.repeat(64)
-  const { cwd, host, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+  const segmentData = beatSegment('s-1', '他推开门，雪落在肩上。')
+  const { hash } = segmentData
+  const { cwd, host, status, started } = await startBeatRun({
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
 
@@ -101,8 +102,9 @@ test('beat 闭环：write → beat_segment 收据 → getArtifact 回查 → bea
   assert.equal(segment.ok, true)
   assert.equal(segment.run.steps.find((step) => step.id === 'segment').verified, true)
 
+  Object.assign(status, verifiedStatus('他推开门，雪落在肩上。'))
   await host.emit(
-    exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'call-verify-1'),
+    exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门，雪落在肩上。' }, 'call-verify-1'),
     result({ ok: true, verified: true, pass: true, revision: 12 }),
   )
   const verify = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
@@ -115,7 +117,7 @@ test('beat 闭环：write → beat_segment 收据 → getArtifact 回查 → bea
 })
 
 test('claimed：没有收据的 segment 不能 close', async () => {
-  const { cwd, host, started } = await startBeatRun()
+  const { cwd, host, status, started } = await startBeatRun()
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'write', artifact: { path: '正文/第1章.md' } })
@@ -124,8 +126,9 @@ test('claimed：没有收据的 segment 不能 close', async () => {
   assert.equal(segment.claimed, true)
   assert.equal(segment.run.steps.find((step) => step.id === 'segment').verified, false)
 
+  Object.assign(status, verifiedStatus())
   await host.emit(
-    exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'call-verify-2'),
+    exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'call-verify-2'),
     result({ ok: true, verified: true, pass: true }),
   )
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
@@ -136,9 +139,10 @@ test('claimed：没有收据的 segment 不能 close', async () => {
 })
 
 test('beat_verify：ok:true 但 verified:false 不能通过；重试后可以', async () => {
-  const hash = 'b'.repeat(64)
-  const { cwd, host, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
+  const { cwd, host, status, started } = await startBeatRun({
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -146,22 +150,24 @@ test('beat_verify：ok:true 但 verified:false 不能通过；重试后可以', 
   await host.emit(exec('beat_segment', AGENT, { book: BOOK, chapter: CHAPTER }, 'seg'), result({ segmentId: 's-1', segment: { id: 's-1', hash } }))
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'segment', artifact: { artifactId: 's-1' } })
 
-  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'v1'), result({ ok: true, verified: false, pass: false }))
+  Object.assign(status, verifiedStatus())
+  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'v1'), result({ ok: true, verified: false, pass: false }))
   const failed = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
   assert.equal(failed.ok, false)
   assert.equal(failed.code, 'verify-failed')
   assert.equal(failed.run.currentStep, 'verify')
 
-  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'v2'), result({ ok: true, verified: true, pass: true }))
+  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'v2'), result({ ok: true, verified: true, pass: true }))
   const retried = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
   assert.equal(retried.ok, true)
 })
 
 test('revision：旧产物 revision 小于当前账本 revision 仍可核验', async () => {
-  const hash = 'c'.repeat(64)
+  const segmentData = beatSegment('s-old')
+  const { hash } = segmentData
   const { cwd, host, started } = await startBeatRun({
     revision: 99,
-    artifacts: { 's-old': { found: true, kind: 'segment', revision: 3, revisionId: 'r-3', hash } },
+    artifacts: { 's-old': { found: true, kind: 'segment', revision: 3, revisionId: 'r-3', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -235,9 +241,10 @@ test('fade：memo_digest 收据 + revision 回读后 digest 才能完成', async
 })
 
 test('revert/resume：beat 回退后 resume 回到 segment，不重复提交', async () => {
-  const hash = 'd'.repeat(64)
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
   const { cwd, host, beat, status, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -264,9 +271,10 @@ test('status：sheet / steps / budget / capabilities 四种视图', async () => 
 
 
 test('segment：提交的 artifactId / hash 与收据不一致时拒绝', async () => {
-  const hash = 'f'.repeat(64)
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
   const { cwd, host, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -283,9 +291,10 @@ test('segment：提交的 artifactId / hash 与收据不一致时拒绝', async 
 })
 
 test('beat_verify：verified 与 pass 互相矛盾时不能通过', async () => {
-  const hash = '1'.repeat(64)
-  const { cwd, host, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
+  const { cwd, host, status, started } = await startBeatRun({
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -293,7 +302,8 @@ test('beat_verify：verified 与 pass 互相矛盾时不能通过', async () => 
   await host.emit(exec('beat_segment', AGENT, { book: BOOK, chapter: CHAPTER }, 'seg'), result({ segmentId: 's-1', segment: { id: 's-1', hash } }))
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'segment', artifact: { artifactId: 's-1' } })
 
-  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'v-bad'), result({ ok: true, verified: true, pass: false }))
+  Object.assign(status, verifiedStatus())
+  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'v-bad'), result({ ok: true, verified: true, pass: false }))
   const verify = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
   assert.equal(verify.ok, false)
   assert.equal(verify.code, 'verify-failed')
@@ -368,8 +378,9 @@ test('resume：awaiting_author 的 step-needs-author 也回到原步骤', async 
 test('cwd：工具传显式 cwd 时，收据总线按 run 的 cwd 找活动 run', async () => {
   const sessionCwd = await workspace()
   const runCwd = await workspace()
-  const hash = '2'.repeat(64)
-  const beat = fakeBeat({ artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } } })
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
+  const beat = fakeBeat({ artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } } })
   const host = await createHost({ cwd: sessionCwd, services: { novelBeat: beat } })
   const started = await startRun(host.ctx, { cwd: runCwd, agentId: AGENT, book: BOOK, chapter: CHAPTER, requiredCapabilities: ['beat'] })
   const runId = started.run.runId
@@ -382,9 +393,10 @@ test('cwd：工具传显式 cwd 时，收据总线按 run 的 cwd 找活动 run'
 })
 
 test('窗口：回退后 verify 不能拿回退前的旧 beat_verify 收据', async () => {
-  const hash = '3'.repeat(64)
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
   const { cwd, host, status, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -393,7 +405,8 @@ test('窗口：回退后 verify 不能拿回退前的旧 beat_verify 收据', as
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'segment', artifact: { artifactId: 's-1' } })
 
   // verify 步骤窗口内先来一条成功收据，但作者回退了。
-  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'old-verify'), result({ verified: true, pass: true }))
+  Object.assign(status, verifiedStatus())
+  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'old-verify'), result({ verified: true, pass: true }))
   status.lastSegment = null
   const { resumeRun } = await import('../lib/run-machine.js')
   const resumed = await resumeRun(host.ctx, { cwd, runId, agentId: AGENT })
@@ -409,16 +422,18 @@ test('窗口：回退后 verify 不能拿回退前的旧 beat_verify 收据', as
 
 
 test('close：beat 在 verify 后回退，close 必须拒绝并退回 segment', async () => {
-  const hash = '4'.repeat(64)
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
   const { cwd, host, status, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'write', artifact: { path: '正文/第1章.md' } })
   await host.emit(exec('beat_segment', AGENT, { book: BOOK, chapter: CHAPTER }, 'seg'), result({ segmentId: 's-1', segment: { id: 's-1', hash } }))
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'segment', artifact: { artifactId: 's-1' } })
-  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER }, 'verify'), result({ verified: true, pass: true }))
+  Object.assign(status, verifiedStatus())
+  await host.emit(exec('beat_verify', AGENT, { book: BOOK, chapter: CHAPTER, text: '他推开门。' }, 'verify'), result({ verified: true, pass: true }))
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'verify' })
 
   status.lastSegment = null
@@ -445,9 +460,10 @@ test('digest：memo_digest 预览（没有 receipt）不能当成已写账本', 
 
 
 test('race：宿主事件先入队、cue_step 后提交也能读到收据', async () => {
-  const hash = '5'.repeat(64)
+  const segmentData = beatSegment('s-1')
+  const { hash } = segmentData
   const { cwd, host, started } = await startBeatRun({
-    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash } },
+    artifacts: { 's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash, segment: segmentData } },
   })
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
@@ -492,12 +508,14 @@ test('failed：显式 failed 后可以 resume 重试', async () => {
 })
 
 test('idempotency：回退后同一 key 不返回旧成功', async () => {
-  const hash1 = '6'.repeat(64)
-  const hash2 = '7'.repeat(64)
+  const first = beatSegment('s-1')
+  const second = beatSegment('s-2')
+  const hash1 = first.hash
+  const hash2 = second.hash
   const { cwd, host, status, started } = await startBeatRun({
     artifacts: {
-      's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash: hash1 },
-      's-2': { found: true, kind: 'segment', revision: 12, revisionId: 'r-2', hash: hash2 },
+      's-1': { found: true, kind: 'segment', revision: 11, revisionId: 'r-1', hash: hash1, segment: first },
+      's-2': { found: true, kind: 'segment', revision: 12, revisionId: 'r-2', hash: hash2, segment: second },
     },
   })
   const runId = started.run.runId

@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { createHost, exec, fakeBeat, fakeFade, fakeVoice, result, workspace, writeFile } from './helpers.mjs'
+import { beatSegment, verifiedStatus, createHost, exec, fakeBeat, fakeFade, fakeVoice, result, workspace, writeFile } from './helpers.mjs'
 import { listRuns, readReceipts, readRun, writeRun } from '../lib/run-store.js'
 import { clearRun } from '../lib/session.js'
 import { pendingRaw, enqueueRaw } from '../lib/receipt-bus.js'
@@ -129,11 +129,13 @@ test('段落回退后必须重新验证，第二次收尾只核对替换段落',
   const f = await fixture({ novelBeat: fakeBeat({ status, artifacts }) })
   await f.write()
   for (const id of ['s1', 's2']) {
-    artifacts[id] = { found: true, kind: 'segment', hash: id }
+    const segment = beatSegment(id, text, 'draft.md')
+    artifacts[id] = { found: true, kind: 'segment', hash: segment.hash, segment }
     status.lastSegment = { id }
-    await f.send('beat_segment', { ok: true, segment: { id, hash: id } })
+    await f.send('beat_segment', { ok: true, segment })
     assert.equal((await f.step('segment', { idempotencyKey: 'seg' })).ok, true)
     if (id === 's2') assert.equal((await f.step('verify')).code, 'missing-receipt')
+    Object.assign(status, verifiedStatus(text))
     await f.send('beat_verify', { ok: true, verified: true }, { text })
     assert.equal((await f.step('verify')).ok, true)
     if (id === 's1') {
@@ -266,4 +268,127 @@ test('沉淀前修改正文直接退回 write，避免在 digest 无法重交', 
   assert.equal(retried.code, 'artifact-stale')
   assert.equal(retried.run.currentStep, 'write')
   assert.equal((await f.write(text + '新稿')).run.currentStep, 'digest')
+})
+
+async function beatFlow(body = text) {
+  const status = { book, chapter, pending: [], openDecisions: 0, lastSegment: { id: 's1' }, ...verifiedStatus(body) }
+  const artifacts = {}
+  const f = await fixture({ novelBeat: fakeBeat({ status, artifacts }) })
+  await f.write(body)
+  const register = async segment => {
+    artifacts[segment.id] = { found: true, kind: 'segment', hash: segment.hash, segment }
+    await f.send('beat_segment', { ok: true, segment })
+    return f.step('segment')
+  }
+  const check = async input => f.send('beat_verify', { ok: true, verified: true }, { text: input })
+  return { ...f, status, artifacts, register, check }
+}
+
+test('Beat 段落必须命中本章同一文件、范围、内容和提交状态', async () => {
+  const f = await beatFlow()
+  const segment = beatSegment('s1', text, 'draft.md')
+  for (const changes of [{ file: 'other.md' }, { chapter: 2 }, { status: 'reverted' },
+    { offsetStart: -1 }, { offsetEnd: text.length + 1 }, { offsetStart: 1 },
+    { hash: beatSegment('s1', '别的').hash }]) {
+    const expected = changes.status === 'reverted' ? 'artifact-reverted' : 'segment-input-mismatch'
+    assert.equal((await f.register({ ...segment, ...changes })).code, expected)
+  }
+  assert.equal((await f.register(segment)).ok, true)
+  assert.equal((await f.read()).steps.find(x => x.id === 'segment').note, null)
+})
+
+test('Beat 按 LF 与 UTF-16 核对多段，收尾回查扫描中的早期段落', async () => {
+  const first = '❄️雪🦉\n'
+  const body = first.replace('\n', '\r\n') + text
+  const f = await beatFlow(body)
+  const s0 = beatSegment('s0', first, 'draft.md')
+  f.artifacts.s0 = { found: true, kind: 'segment', hash: s0.hash, segment: s0 }
+  f.status.chapterMeta.decisionScan = { status: 'no-candidate', segmentIds: ['s0', 's1'] }
+  assert.equal((await f.register({ ...beatSegment('s1', text, 'draft.md'),
+    offsetStart: first.length, offsetEnd: first.length + text.length })).ok, true)
+  await f.check(body)
+  assert.equal((await f.step('verify')).ok, true)
+  s0.file = 'other.md'
+  assert.equal((await f.step('close')).code, 'segment-input-mismatch')
+  assert.equal((await f.read()).currentStep, 'segment')
+})
+
+test('Beat 验章拒收其他正文、过期摘要及被后续失败取代的成功收据', async () => {
+  const f = await beatFlow()
+  await f.register(beatSegment('s1', text, 'draft.md'))
+  await f.check('别的内容')
+  assert.equal((await f.step('verify')).code, 'beat-input-mismatch')
+  await f.check(text)
+  await f.host.emit(exec('beat_verify', f.agent.id, { book, chapter, dir: f.cwd, text }, randomUUID()), result({}, true))
+  assert.equal((await f.step('verify')).code, 'missing-receipt')
+  Object.assign(f.status, verifiedStatus('另一本书'))
+  await f.check(text)
+  assert.equal((await f.step('verify')).code, 'beat-unverified')
+  Object.assign(f.status, verifiedStatus(text))
+  await f.check(text)
+  assert.equal((await f.step('verify')).ok, true)
+  const receipts = await readReceipts(f.cwd, f.runId, f.bookId)
+  assert.ok(receipts.every(r => r.bookId === f.bookId))
+  assert.equal(receipts.at(-1).inputHash, hash)
+  assert.equal(JSON.stringify(receipts).includes(text), false)
+  assert.equal((await f.step('close')).ok, true)
+})
+
+test('Beat 验证后新增岔路即使 openDecisions 为零也须重新验章', async () => {
+  const f = await beatFlow()
+  await f.register(beatSegment('s1', text, 'draft.md'))
+  await f.check(text)
+  assert.equal((await f.step('verify')).ok, true)
+  f.status.chapterState = 'writing'
+  Object.assign(f.status.chapterMeta, { status: 'pending', verifiedAt: null })
+  assert.equal((await f.step('close')).code, 'beat-unverified')
+  assert.equal((await f.read()).currentStep, 'verify')
+  Object.assign(f.status, verifiedStatus(text))
+  assert.equal((await f.step('verify')).code, 'missing-receipt')
+  await f.check(text)
+  assert.equal((await f.step('verify')).ok, true)
+  assert.equal((await f.step('close')).run.state, 'completed')
+})
+
+test('同人检查短文通过不能替代本章，按文件检查时需前后内容相同', async () => {
+  const novelFanfic = {
+    getStatus: async () => ({ status: 'ok', data: { project: 'A', imported: true, chapters: 1 } }),
+    getContract: async () => ({ status: 'ok', data: { markdown: '契约' } }),
+  }
+  const f = await fixture({ novelFanfic }, { required_capabilities: ['fanfic'] })
+  await f.write()
+  const args = { project: 'A', chapter: 'ch001', root: f.cwd }
+  const value = { ok: true, pass: true, status: 'completed', source: 'canon', revision: 1 }
+  await f.send('fic_check', { ...value, pass: false }, { ...args, text })
+  await f.send('fic_check', value, { ...args, text: '雪。' })
+  assert.equal((await f.step('verify')).code, 'fanfic-input-mismatch')
+  for (const change of [true, false]) {
+    const call = exec('fic_check', f.agent.id, { ...args, file: 'draft.md' }, randomUUID())
+    call.token = Symbol()
+    const outcome = await f.hooks.get('tools/execute')({ ...call }, async () => {
+      if (change) await writeFile(f.cwd, 'draft.md', '已改稿')
+      return result(value)
+    })
+    if (change) await writeFile(f.cwd, 'draft.md', text)
+    await f.host.emit(call, outcome)
+    const verify = await f.step('verify')
+    if (change) assert.equal(verify.code, 'fanfic-input-mismatch')
+    else assert.equal(verify.ok, true)
+  }
+  assert.equal((await f.step('close')).run.state, 'completed')
+})
+
+test('Beat 执行顺序先写入和登记，扫描后再校验，按能力裁剪', async () => {
+  const { buildRunbook } = await import('../lib/runbook.js')
+  const ready = { installed: true, ready: true }
+  const phases = buildRunbook({ beat: ready, voice: ready }).phases
+  assert.deepEqual(phases.map(p => p.id), ['preflight', 'context', 'write', 'segment', 'plan', 'await_author', 'verify', 'close'])
+  assert.deepEqual(phases.find(p => p.id === 'verify').calls, ['beat_verify', 'voice_check'])
+  assert.equal(buildRunbook({ voice: ready }).phases.some(p => p.id === 'plan'), false)
+})
+
+test('Fade 数字和数组卡片数正确转录，异常值保持未知', async () => {
+  const { projectValue } = await import('../lib/receipt.js')
+  const count = cards => projectValue('memo_digest', { cards }).cards
+  assert.deepEqual([0, 1, [], [{}, {}], -1, 0.5, null].map(count), [0, 1, 0, 2, null, null, null])
 })

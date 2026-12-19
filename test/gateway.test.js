@@ -161,3 +161,24 @@ test('gateway：即使 ProviderPolicy 允许，也不路由 kit 的 novel_*/kit_
     /kit 工具不归 conductor 管辖/,
   )
 })
+
+test('gateway：DSH getAll 只公开 toolStep 当前声明的工具并原样转发步骤', async () => {
+  const cwd = await workspace()
+  const { bookId } = await initBook(cwd, { book: '书' })
+  const calls = []
+  const ctx = fakeCtx(calls)
+  const defs = ctx.tools.schemas()
+  const agent = { id: 'session-1' }
+  delete ctx.tools.schemas
+  ctx.tools.getAll = who => {
+    assert.equal(who, agent)
+    return defs
+  }
+  const toolStep = { declares: entry => entry === defs[0] }
+  const opts = { ctx, agent, toolStep, binding: { workspace: cwd, bookId, book: '书' }, run: runFor(cwd, bookId) }
+  assert.deepEqual((await listTools(opts)).map(x => x.name), ['beat_segment'])
+  await assert.rejects(callTool({ ...opts, tool: 'third_party_writer', args: {} }), { code: 'unknown-tool' })
+  assert.equal(calls.length, 0)
+  assert.equal((await callTool({ ...opts, tool: 'beat_segment', args: { chapter: 1, text: '雪' } })).ok, true)
+  assert.equal(calls[0].toolStep, toolStep)
+})

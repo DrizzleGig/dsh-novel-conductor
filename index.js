@@ -15,21 +15,25 @@ import { assertPathInside, canonicalPath, checkBookArgs } from './lib/scope.js'
 import { isManagedTool, isWriteTool } from './lib/effects.js'
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
-// Voice 0.4 resolves a path against the host process, so only attest the
-// actual registered file. A check from workId alone has no observable input.
-async function voiceFileHash(exec, run) {
+// Resolve paths using the same base as the executing tool. Voice resolves
+// against the host process, so require an absolute path for that adapter.
+async function checkedFileHash(exec, run) {
   const args = exec.arguments
-  if (!run?.chapter?.path || run.currentStep !== 'verify' || !args?.path || args.text?.trim()) return null
+  if (!run?.chapter?.path || run.currentStep !== 'verify' || (typeof args?.text === 'string' && args.text.trim())) return null
   try {
     const file = join(run.cwd, run.chapter.path)
-    if (canonicalPath(args.path) !== canonicalPath(file)) return null
+    const voice = exec.name === 'voice_check'
+    const target = voice ? args.path : exec.name === 'fic_check'
+      ? resolve(args.root, args.file) : resolve(args.dir, args.path)
+    if (!isAbsolute(target) || canonicalPath(target) !== canonicalPath(file)) return null
     await assertPathInside(run.cwd, file)
-    return 'sha1:' + createHash('sha1').update(await readFile(file)).digest('hex')
+    const algorithm = voice ? 'sha1' : 'sha256'
+    return algorithm + ':' + createHash(algorithm).update(await readFile(file)).digest('hex')
   } catch {
     return null
   }
@@ -68,15 +72,17 @@ const SKILL = {
     '  开着时即使 beat / fade / voice / fanfic 自己的开关是关的，本会话也能调用它们的工具（不改它们的持久偏好）。',
     '',
     '1. `cue_run({action:"start", book, chapter, required_capabilities})`：装配上下文与能力矩阵。',
+    '   - 如果预检 blocked，补齐所缺能力后重新 start。blocked 是终态，不能 resume。',
     '   - `required_capabilities` 只写这次任务**真的要用**的能力：原创长篇一般不写 `fanfic`——不写就完全不会去读同人项目。',
     '   - 写同人/改编时才写 `"fanfic"`；工作区里有两个以上同人项目时还要给 `fanfic_project`（目录名，如 `douluo`），否则会明确报歧义而不是猜一本。',
     '   - 如果返回 `state:"awaiting_author"`，说明 beat 还有待拍板决策。先请作者在 beat 里拍板，再 `cue_run({action:"resume"})`，不要直接写正文。',
     '   - 看当前可用插件/工具：`cue_tools({query})`；调未适配工具：`cue_call({tool,args})`。网关会注入 `book`/`bookId`/`dir` 并落收据；未声明状态的第三方工具默认拒绝。',
-    '2. `cue_step({runId, stepId:"write", artifact:{path,chars,sha1}})`：正文先保存成文件，再提交。conductor 只认文件存在、字数、sha1。',
+    '2. 先在对话中完整展示正文，再落稿。分段续写时，先登记开场并用 beat_plan 扫描，遇到岔路等作者确认。全文保存后提交 `cue_step({runId, stepId:"write", artifact:{path,chars,sha1}})`。',
     '3. 调 `beat_segment`，再 `cue_step({runId, stepId:"segment", artifact:{artifactId}})`。conductor 会从宿主收据里找 `beat_segment`，并用 `novelBeat.getArtifact` 回查；没有收据会记 `claimed`。',
-    '   - voice_check 用 action:lint 和本次 write 的完整原文 text 或同一文件的绝对 path，带 book、chapter、dir。',
+    '   - 零决策章在 verify 之前先调 beat_plan，传 beats:[]、reason、dir、book、chapter 和最终稿 path 或 text。',
+    '   - beat_verify 和 voice_check 都要检查登记的全文，带 book、chapter、dir。voice_check 用 action:lint 和 text 或正文绝对路径。',
     '4. 调 `beat_verify`（以及需要的 `voice_check`），再 `cue_step({runId, stepId:"verify"})`。`beat_verify` 必须 `verified:true`；`ok:true` 不等于通过。',
-    '   - 如果本 run 的 `required_capabilities` 里有 `fanfic`：必须再调一次 `fic_check({chapter, text, source:"canon"})`。conductor 只认 `pass:true`；`source` 不是 `canon` 或没有整数 `revision` 的收据会被判为不可信（夹具数据不算真书验收）。',
+    '   - 需要 fanfic 时调 `fic_check({root, project, chapter, text, source:"canon"})`。传登记的完整正文或用 file 指向登记文件。需 pass:true 和整数 revision。',
     '   - `fic_check` 的 `status:"completed"` 只表示执行成功，`pass` 才是内容结论；作者已忽略（waiver）的条目在服务端已应用，不要自己再过滤。',
     '5. 调 `memo_digest`，再 `cue_step({runId, stepId:"digest"})`。conductor 会回读 fade 的 revision。',
     '6. `cue_step({runId, stepId:"close"})`：所有必需步骤 done 且 verified 才能收尾。',
@@ -117,6 +123,25 @@ export async function apply(ctx) {
   }
   const skillDisposers = new Map()
   const gatedAgents = new Set()
+  const guardDisposers = new Map()
+  const offRestrictions = new Map()
+  const controlled = name => name.startsWith('cue_') || isManagedTool(name)
+
+  // DSH 0.3 ignores register's legacy "when". Only mask this agent's
+  // inherited tools. A guard also covers late registrations and queued calls.
+  function syncVisibility(agent) {
+    if (isDriving(sessionKeyOf(agent))) {
+      offRestrictions.get(agent.id)?.()
+      offRestrictions.delete(agent.id)
+      return
+    }
+    const tools = agent.ctx?.get?.('tools')
+    if (offRestrictions.has(agent.id) || !tools?.restrict) return
+    const names = tools.names?.(agent)?.restrictable ?? tools.getAll?.(agent)?.map(tool => tool.name)
+    if (!names) return
+    const deny = [...names].filter(controlled)
+    if (deny.length) offRestrictions.set(agent.id, tools.restrict({ deny }))
+  }
   const restrictedAgents = new Set()
   const MULTI_BOOK_DENY = ['session_search', 'session_trace', 'session_event_search', 'session_event_read', 'session_event_trace', 'list_agents']
 
@@ -156,7 +181,10 @@ export async function apply(ctx) {
     const tools = agent.ctx.get?.('tools') ?? null
     try {
       if (typeof tools?.guard === 'function') {
-        tools.guard((exec) => {
+        const dispose = tools.guard((exec) => {
+          if (controlled(exec.name) && !isDriving(sessionKeyOf(exec.agent ?? agent))) {
+            return { reason: '故事总控未开启，请先 /cue on', info: { name: 'ConductorScopeError', code: 'conductor-off' } }
+          }
           const binding = scope.get(agent)
           if (!binding) {
             return isManagedTool(exec.name)
@@ -181,10 +209,12 @@ export async function apply(ctx) {
           }
           return undefined
         })
+        if (typeof dispose === 'function') guardDisposers.set(agent.id, dispose)
       }
+      syncVisibility(agent)
       if (typeof agent.ctx.on !== 'function') return
       agent.ctx.on('tools/pre-execute', async (exec, next) => {
-        if (!isDriving(agent.id)) return next()
+        if (!isDriving(sessionKeyOf(agent))) return next()
         try {
           const binding = scope.get(agent)
           if (!binding) {
@@ -219,14 +249,15 @@ export async function apply(ctx) {
         return next()
       })
       agent.ctx.on('tools/execute', async (exec, next) => {
-        if (!isDriving(agent.id)) return next()
+        if (!isDriving(sessionKeyOf(agent))) return next()
         const binding = scope.get(agent)
         if (!binding) return next()
         const run = activeRunOf(agent.id)
-        if (exec.name === 'voice_check' && exec.arguments?.path) {
-          const before = await voiceFileHash(exec, run)
+        if (['voice_check', 'beat_verify', 'fic_check'].includes(exec.name) &&
+            (exec.arguments?.path || exec.arguments?.file)) {
+          const before = await checkedFileHash(exec, run)
           const result = await next()
-          if (before && before === await voiceFileHash(exec, run)) checkedFiles.set(exec.token ?? exec, before)
+          if (before && before === await checkedFileHash(exec, run)) checkedFiles.set(exec.token ?? exec, before)
           return result
         }
         if (!isWriteTool(exec.name)) return next()
@@ -253,7 +284,7 @@ export async function apply(ctx) {
       })
       gatedAgents.add(agent.id)
     } catch {
-      // 安装失败不标记，下一次 /cue on 或 scope 绑定重试；工具门仍由 when 控制。
+      // 安装未完成时允许在下次绑定或开启时重试。
     }
   }
 
@@ -295,6 +326,7 @@ export async function apply(ctx) {
       skillDisposers.delete(sessionId)
       try { dispose?.() } catch { /* 技能已随 agent 释放 */ }
     }
+    syncVisibility(agent)
     if (was !== on) emitDrive({ sessionId, driving: on, agent: agent ?? null })
     return { sessionId, changed: was !== on, driving: on }
   }
@@ -307,6 +339,10 @@ export async function apply(ctx) {
   // 插件被停用/卸载时把接管广播成「关」：兄弟插件按独立开关恢复工具、restrict、技能与 guard。
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
+      for (const release of offRestrictions.values()) release?.()
+      offRestrictions.clear()
+      for (const release of guardDisposers.values()) release()
+      guardDisposers.clear()
       for (const sessionId of [...driving]) {
         driving.delete(sessionId)
         emitDrive({ sessionId, driving: false, agent: null })
@@ -314,7 +350,6 @@ export async function apply(ctx) {
     })
   }
 
-  const CONTROL_TOOLS = new Set(['cue_scope', 'cue_status', 'cue_locks'])
   for (const definition of toolDefinitions({ ctx, scope })) {
     // when 每个模型步骤只求值一次；真实调用一定带 toolCallId，用它把「步骤中途关掉开关后
     // 尚未开始执行」的调用拦下来（已经开始的按 run-machine 的收尾规则处理）。
@@ -322,7 +357,7 @@ export async function apply(ctx) {
       ...definition,
       async execute(args = {}, exec = {}) {
         const callId = exec?.toolCallId ?? exec?.callId
-        if (callId && !CONTROL_TOOLS.has(definition.name) && !isDriving(sessionKeyOf(exec?.agent))) {
+        if (callId && !isDriving(sessionKeyOf(exec?.agent))) {
           return {
             ok: false,
             code: 'conductor-off',
@@ -406,6 +441,8 @@ export async function apply(ctx) {
       drainRaw(agent?.id)
       scope.clear(agent)
       gatedAgents.delete(agent?.id)
+      guardDisposers.delete(agent?.id)
+      offRestrictions.delete(agent?.id)
       restrictedAgents.delete(agent?.id)
       agentDirs.delete(agent?.id)
       clearRun(agent?.id)

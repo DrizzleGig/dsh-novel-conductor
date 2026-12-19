@@ -17,9 +17,9 @@
 
 没有 conductor，beat / fade / voice 仍可独立使用；装了 conductor，也不会让它们变成子模块。
 
-## 本版本（v0.2.4，2026-12-20）
+## 本版本（v0.2.5）
 
-> [0.2.4 更新记录与升级注意事项](CHANGELOG.md) · 修复作者确认、正文核验、改稿恢复和并发中止。
+> [0.2.5 更新记录与升级注意事项](CHANGELOG.md) · 核对登记稿与校验稿，收尾回查未决岔路，适配 DSH 会话工具过滤和网关。
 
 - **书身份隔离**：`cue_scope` / `/cue scope` 的 `init`、`add`、`bind`、`status`；`book.json` + `bookId`，run 落到 `books/<bookId>/runs/`。
 - **按 agent 注册**：`novel-conductor` 技能只在 `/cue on` 后进入当前会话；普通工作区会话看不到。
@@ -28,8 +28,7 @@
 - **第三方工具网关**：`cue_tools` 发现、`cue_call` 调用（含 MCP 与未适配插件）；`providers.json` 声明 `effects/stateScope`，未声明默认拒绝。
 - **runbook 视图**：`cue_status({view:"runbook"})` 列出阶段、调用、技能与预算。
 - **兄弟版本适配**：beat ≥0.12.0 / fade ≥0.8.0 / voice ≥0.4.0 / fanfic ≥0.4.0；矩阵新增 `version/minVersion/compatible`。
-- 测试 **119/119**；`npm run check` 覆盖新增模块。
-- **发布前状态**：真实 DSH 宿主整章验收、COMMON-WRITER 跨包落地、PTC 嵌套仍未完成；见 CHANGELOG「已知限制」。
+- 真实宿主测试使用隔离的 DSH CLI 和本地脚本。自动化测试与宿主验收的范围见下文。
 
 ### v0.1.4（2026-11-21）
 
@@ -44,18 +43,18 @@
 - **会话头「故事总控」按钮**：点一下开/关，和 `/cue on|off` 是同一份实现。
 - `/cue status` 第一行报开关状态，没有工作区、没有 run 也能答。
 
-## 状态（0.2.4）
+## 状态（0.2.5）
 
-- 包版本 **0.2.4**，上一版为 0.2.3。线上版本见 [npm](https://www.npmjs.com/package/dsh-novel-conductor)。
+- 包版本 **0.2.5**，上一版为 0.2.4。线上版本见 [npm](https://www.npmjs.com/package/dsh-novel-conductor)。
 - 7 个工具：`cue_run` / `cue_step` / `cue_status` / `cue_scope` / `cue_locks` / `cue_tools` / `cue_call`。
 - 6 步 + 1 个等待态：`preflight → [await_author] → write → segment → verify → digest → close`。
 - 两种形态：`assist`（有基线插件）与 `solo`（一个都没有）。
 - run 按书落盘：`books/<bookId>/runs/<runId>/`；旧 `runs/<runId>` 仍可读。
 - 收据以宿主 `tools/result(exec, result)` 为准，再通过 `novelBeat.getArtifact` / `novelFade.getArtifact` / `novelFade.getStatus` 回查。
-- `node --test` **119/119**；含 beat 0.9.1 夹具服务、scope/lock/gateway/isolation 测试。
+- `node --test` 覆盖正文与收据绑定、岔路失效、跨书隔离、锁、开关和网关。
 - **模拟验收**：2026-11-21 PASS（6/6 步、4 条收据、3 个产物），见 [模拟验收报告](docs/acceptance-simulated-2026-11-21.md)。这是确定性假服务 + 合成 `tools/result`，不是真实 DSH 宿主验收。
 - **fanfic（只在同人任务里用）**：`required_capabilities` 不写 `fanfic` 时，conductor 连一次探测都不做；写了才读世界契约，`verify` 只认 `fic_check` 的 `pass:true`（`source:'canon'`、整数 `revision`）。
-- **未做**：右栏面板、真实 DSH 宿主整章验收、COMMON-WRITER 跨包落地、PTC 嵌套、同 cwd 多书写正文（已硬拦）、锁自动回收。
+- **未做**：右栏面板、桌面交互整章验收、COMMON-WRITER 跨包落地、PTC 嵌套、同 cwd 多书写正文（已硬拦）、锁自动回收。
 
 ### Codex 只读复审（2026-11-21）
 
@@ -86,24 +85,29 @@
 dsh plugin add dsh-novel-conductor
 ```
 
-装好后，`cue_*` 工具与 `/cue` 命令即可用；单书工作区先 `/cue scope init <书名>`，写章前 `/cue on`。多书工作区用 `/cue scope bind <书名>` 选当前书。
+安装后可用 `/cue` 命令。单书工作区先 `/cue scope init <书名>`，多书工作区用 `/cue scope bind <书名>` 选书。执行 `/cue on` 后，当前会话才能使用 `cue_*` 和受管写作工具。
 
 > 如果之前用 `link:` 安装过，重装时 pnpm 可能报 `ERR_PNPM_EPERM ... rename ...dsh-novel-conductor`：`node_modules` 里残留的 junction 挡住了原子替换。见 [安装故障排查](docs/install-troubleshooting.md)。
 
 ## 一章怎么走
 
 ```text
-0. /cue scope init <书名>（单书）；多书用 /cue scope bind <书名>；/cue on
+0. 首次 /cue scope init <书名>，已有多书工作区用 /cue scope bind <书名>。然后 /cue on。
 1. cue_run({action:"start", book, chapter, required_capabilities:["beat","fade","voice"]})
-      ├─ 若 state=awaiting_author：先去 beat 拍板，再 cue_run({action:"resume"})
-      └─ 若 blocked：看 capabilityMatrix，缺什么补什么
-   保存返回的 run.runId，以下用 runId 表示。
-2. 把正文保存成文件 → cue_step({runId, stepId:"write", artifact:{path, chars, sha1}})
-3. 调 beat_segment → cue_step({runId, stepId:"segment", artifact:{artifactId}})
-4. 调 beat_verify / voice_check（用本章完整 text 或登记文件的绝对 path，带 dir、book、chapter） → cue_step({runId, stepId:"verify"})
-5. 调 memo_digest（开启原文贮存，等待原文核验通过） → cue_step({runId, stepId:"digest", artifact:{artifactId}})
-6. cue_step({runId, stepId:"close"})
-7. 外部插件/MCP：cue_tools → cue_call({tool,args})
+   保存 run.runId。若 awaiting_author，等作者在 Beat 拍板后 resume。若 blocked，补齐能力再 start。
+   需要外部工具时，在活动流程内用 cue_tools 发现，再用 cue_call({tool,args}) 调用。
+2. 在对话中展示正文，再写入文件。分段时先展示开场、落稿、beat_segment 登记并 beat_plan 扫描。
+   等待必要的作者决定，再展示并追加续段。全文落稿后提交
+   cue_step({runId, stepId:"write", artifact:{path, chars, sha1}})。
+3. beat_segment 登记尾段（一次写完则登记全文），用返回的 segment.id 提交
+   cue_step({runId, stepId:"segment", artifact:{artifactId}})。
+4. beat_plan 扫描最终正文。零决策章也要传 dir、book、chapter、beats:[]、reason 和 path 或 text。
+   对同一份完整正文执行 beat_verify 和 voice_check，均带 dir、book、chapter。
+   Voice 用 action:"lint" 和 text 或绝对 path。同人任务另加必需能力 fanfic，并在此步调用
+   fic_check({root, project, chapter, source:"canon", text})，也可以用 file 代替 text。
+   检查全部通过后提交 cue_step({runId, stepId:"verify"})。
+5. memo_digest 开启原文贮存，等原文核验通过，提交 cue_step({runId, stepId:"digest", artifact:{artifactId}})。
+6. cue_step({runId, stepId:"close"})。若 Beat 校验失效，先处理新增岔路，再按返回的步骤重新核验和沉淀。
 ```
 
 `cue_status({view:"sheet"})` 随时看当前步骤、等待事项、预算与能力矩阵；`view:"runbook"` 看阶段/调用/技能。`cue_tools({query})` 发现当前可用工具，`cue_call({tool,args})` 调用未适配的第三方插件/MCP（需要先有活动 run）。
@@ -117,6 +121,7 @@ dsh plugin add dsh-novel-conductor
 5. **一个会话同一时间只允许一个活动 run**。避免同一 agent 的两个 run 串账；要换章先 `close` 或 `abort`。
 6. **不写兄弟账本**。`run.json` 只存状态、步骤、收据引用与产物引用，不复制正文/简报/卡片。
 7. **跨书拒收**。`run.bookId` 与当前会话绑定不一致时，`cue_step`/`cue_call` 拒绝；收据记录 `bookId`，旧 `runs/<runId>` 仍可读但不能当成新书 run。
+8. **校验要绑定全文**。Beat、同人和 Voice 必须核验当前稿。已撤销或错稿的段落、失效的验章状态、后续失败的检查均不能用旧的成功记录代替。
 
 ## 数据布局
 
@@ -165,7 +170,7 @@ dsh plugin add dsh-novel-conductor
 
 ```bash
 cd D:/Novel-gate/dsh-novel-conductor
-node --test          # 119 项测试
+node --test          # 自动化测试
 npm run check        # node --check
 ```
 
@@ -176,7 +181,7 @@ npm run check        # node --check
 - `test/scope.test.js` / `locks.test.js` / `book-run.test.js` / `gateway.test.js` / `isolation.test.js`：书身份、锁、网关与作用域门；
 - `test/integration/beat-receipt.test.js`：真实 `novelBeat` 0.9.1 只读服务 + 临时账本 + 合成 `tools/result`。
 
-**验收口径**：模拟验收已通过（[报告](docs/acceptance-simulated-2026-11-21.md)）。真实 DSH 宿主里跑完整一章（需要作者会话、真实 beat/fade/voice 数据）仍未做；本版只到「真实服务 + 合成宿主事件」这一层，不把它宣传成宿主验收通过。
+**验收范围**包括模拟验收、真实插件服务集成测试和隔离的 DSH 0.3.0-rc.4 命令行整章测试。宿主测试由本地脚本提供临时正文和调用顺序，DSH 实际执行工具并写入账本。未评估模型自主写章或桌面界面。
 
 ## 设计依据
 

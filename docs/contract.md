@@ -59,10 +59,10 @@ ctx.on('tools/result', (exec, result) => …)
 |---|---|
 | `preflight` | 必需能力 `installed && ready`；否则 `blocked` |
 | `write` | 文件存在、字数差 ≤ max(20, 5%)、声明 sha1 一致 |
-| `segment` | 本步骤窗口有 `beat_segment` 成功收据；收据 segmentId 与提交 artifactId 一致；`novelBeat.getArtifact` 找到且 hash 一致；revision 不要求相等 |
-| `verify` | `beat_verify.verified === true` 且 `pass` 不为 false；`voice_check.pass === true` 且 `status` 不为 failed/skipped；两者矛盾时拒绝 |
+| `segment` | 本步骤窗口有 `beat_segment` 成功收据；收据 segmentId 与提交 artifactId 一致；`novelBeat.getArtifact` 找到已提交段落，文件、章号、范围及对应内容摘要一致。revision 不要求相等 |
+| `verify` | `beat_verify.verified === true` 且 `pass` 不为 false；`voice_check.pass === true` 且 `status` 不为 failed/skipped；以各自最新收据为准，输入须匹配本次全文。Beat 状态须仍有效，提供 verifiedBodyHash 时核对其值 |
 | `digest` | 本步骤窗口有 `memo_digest` 成功收据；fade revision 不落后于收据；有 artifactId 时 `getArtifact` 找到 |
-| `close` | 所有非 close 步骤 done；没有 required 步骤 `verified:false`；committedArtifacts 非空；beat required 时回读 `lastSegment`，回退则退回 segment |
+| `close` | 所有非 close 步骤 done；没有 required 步骤 `verified:false`；committedArtifacts 非空；beat required 时回读 `lastSegment`，回退则退回 segment。重新核对已登记正文、Beat 扫描段落与当前验章状态，新增岔路导致失效时退回 verify |
 
 ## 5. 已知缺口（0.1 不做）
 
@@ -71,8 +71,8 @@ ctx.on('tools/result', (exec, result) => …)
 - fanfic（0.1.2 起已适配，只读，**分支能力**）：只有本次 `required_capabilities` 显式写了 `fanfic` 才探测；
   不写就一次都不调 fanfic 服务，矩阵里是 `reason:'not-required'`（原创长篇的默认路径）。探测存在时 `installed:true`，按 `getStatus().data.imported/chapters` 判 `ready`；
   缺项目 → `ready:false, reason:'NO_PROJECT'`，不阻塞其它能力。`required_capabilities` 里带 `fanfic` 时：
-  上下文多一段 ≤800 字的世界契约，`verify` 只认 `fic_check` 收据里的 `pass:true` + `source:'canon'` + 整数 `revision`（夹具结果不算验收）。
-- 真实 DSH 宿主的一章验收尚未跑：当前集成测试用真实 beat 服务 + 合成 `tools/result`。
+  上下文多一段 ≤800 字的世界契约，`verify` 只认 `fic_check` 收据里的 `pass:true` + `source:'canon'` + 整数 `revision`，输入摘要须匹配当前稿（夹具结果不算验收）。
+- 自动化集成测试使用真实 Beat 服务和合成事件。0.2.5 另用本地脚本驱动 DSH 命令行，执行真实工具并核对落盘结果。
 - `failed` 不是终态：`cue_run({action:"resume"})` 会重置当前步骤，可以重试；`completed/blocked/aborted` 才是终态。
 
 ---
