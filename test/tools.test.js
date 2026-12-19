@@ -22,6 +22,7 @@ test('工具：cue_run(start) → cue_status → cue_step(write) → close（sol
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }
 
+  await tool('cue_scope').execute({ action: 'init', book: '书' }, who)
   const started = await tool('cue_run').execute({ action: 'start', book: '书', chapter: 1 }, who)
   assert.equal(started.ok, true)
   assert.equal(started.run.state, 'writing')
@@ -51,6 +52,7 @@ test('工具：cue_step(preflight) 被拒绝；错误参数返回结构化错误
   assert.equal(bad.ok, false)
   assert.equal(bad.code, 'bad-book')
 
+  await tool('cue_scope').execute({ action: 'init', book: '书' }, who)
   const started = await tool('cue_run').execute({ action: 'start', book: '书', chapter: 1 }, who)
   const preflight = await tool('cue_step').execute({ runId: started.run.runId, stepId: 'preflight' }, who)
   assert.equal(preflight.ok, false)
@@ -62,6 +64,7 @@ test('工具：idempotencyKey 重复提交只记一次', async () => {
   const host = await createHost({ cwd })
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }
+  await tool('cue_scope').execute({ action: 'init', book: '书' }, who)
   const started = await tool('cue_run').execute({ action: 'start', book: '书', chapter: 1 }, who)
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
   const first = await tool('cue_step').execute({
@@ -80,6 +83,7 @@ test('工具：cue_run(abort) 结束 run；/cue status 能读', async () => {
   const host = await createHost({ cwd, services: { novelBeat: fakeBeat() } })
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }
+  await tool('cue_scope').execute({ action: 'init', book: '书' }, who)
   const started = await tool('cue_run').execute({ action: 'start', book: '书', chapter: 1 }, who)
   const aborted = await tool('cue_run').execute({ action: 'abort', runId: started.run.runId, reason: '换章' }, who)
   assert.equal(aborted.ok, true)
@@ -97,6 +101,7 @@ test('工具：收据经宿主 tools/result 进入 run，segment 能回查', asy
   const host = await createHost({ cwd, services: { novelBeat: beat } })
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }
+  await tool('cue_scope').execute({ action: 'init', book: '书' }, who)
   const started = await tool('cue_run').execute({
     action: 'start', book: '书', chapter: 1, required_capabilities: ['beat'],
   }, who)
@@ -120,6 +125,7 @@ test('命令：显式 cwd 启动后，/cue status 查的是 run 所在目录', a
   const host = await createHost({ cwd: sessionCwd, services: { novelBeat: fakeBeat() } })
   const tool = (name) => host.registered.find(({ definition }) => definition.name === name).definition
   const who = { agent: { id: AGENT } }
+  await tool('cue_scope').execute({ action: 'init', cwd: runCwd, book: '书' }, who)
   const started = await tool('cue_run').execute({ action: 'start', cwd: runCwd, book: '书', chapter: 1 }, who)
   assert.equal(started.ok, true)
 

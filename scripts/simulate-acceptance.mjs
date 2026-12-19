@@ -1,9 +1,10 @@
 // 模拟验收：用确定性的假服务 + 合成 tools/result 走完 conductor 的完整 runbook。
 // 它不是宿主验收；它证明状态机、收据、回查和 close gate 在一条真实形状的链路里能走通。
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 
 import { createHost, exec, fakeBeat, fakeFade, fakeVoice, result, writeFile } from '../test/helpers.mjs'
 import { resumeRun, startRun, stepRun } from '../lib/run-machine.js'
@@ -12,12 +13,13 @@ import { readReceipts, readRun } from '../lib/run-store.js'
 const BOOK = '模拟验收书'
 const CHAPTER = 13
 const AGENT = 'acceptance-simulator'
+const TEXT = '他推开门，雪落在肩上。旧友站在灯下，没有说话。'
+const TEXT_HASH = 'sha256:' + createHash('sha256').update(TEXT).digest('hex')
 const HASH = 'ab'.repeat(32)
 
-const root = path.dirname(fileURLToPath(import.meta.url))
-const reportFile = path.join(root, '..', 'docs', 'acceptance-simulated-2026-11-21.md')
-const cwd = await fs.mkdtemp(path.join(process.env.TEMP ?? '.', 'conductor-acceptance-'))
+const cwd = await fs.mkdtemp(path.join(tmpdir(), 'conductor-acceptance-'))
 
+const reportFile = process.env.CONDUCTOR_REPORT || path.join(cwd, 'acceptance-simulated.md')
 const status = {
   book: BOOK, chapter: CHAPTER, pending: [{ id: 'b-1', title: '是否救下旧友', status: 'asked' }],
   openDecisions: 1, chapterState: 'open', revision: 10,
@@ -27,7 +29,7 @@ const beat = fakeBeat({
   status,
   artifacts: { 's-101': { found: true, kind: 'segment', revision: 11, revisionId: 'r-11', hash: HASH, segment: { status: 'committed' } } },
 })
-const fade = fakeFade({ revision: 21, status: { book: BOOK, chapters: 13, cards: 2, revision: 21 }, artifacts: { 'digest:ch13:v1': { found: true, artifactId: 'digest:ch13:v1', revision: 21, hash: 'sha256:feed' } } })
+const fade = fakeFade({ revision: 21, status: { book: BOOK, chapters: 13, cards: 2, revision: 21 }, artifacts: { 'digest:ch13:v1': { found: true, artifact: { id: 'digest:ch13:v1', revision: 21, hash: TEXT_HASH, integrity: 'verified' } } } })
 const voice = fakeVoice({ revision: 30 })
 const host = await createHost({ cwd, services: { novelBeat: beat, novelFade: fade, novelVoice: voice } })
 
@@ -45,7 +47,7 @@ const resumed = await resumeRun(host.ctx, { cwd, runId: started.run.runId, agent
 if (resumed.waiting) throw new Error('author is still pending')
 
 // write
-await writeFile(cwd, '正文/第13章.md', '他推开门，雪落在肩上。旧友站在灯下，没有说话。')
+await writeFile(cwd, '正文/第13章.md', TEXT)
 const write = await stepRun(host.ctx, {
   cwd, runId: started.run.runId, agentId: AGENT, stepId: 'write',
   artifact: { path: '正文/第13章.md' },
@@ -67,7 +69,7 @@ await host.emit(
   result({ ok: true, verified: true, pass: true, revision: 12 }),
 )
 await host.emit(
-  exec('voice_check', AGENT, { dir: cwd, book: BOOK, chapter: CHAPTER }, 'acc-voice'),
+  exec('voice_check', AGENT, { dir: cwd, book: BOOK, chapter: CHAPTER, action: 'lint', text: TEXT }, 'acc-voice'),
   result({ status: 'completed', pass: true, revision: 30, findings: [] }),
 )
 const verify = await stepRun(host.ctx, { cwd, runId: started.run.runId, agentId: AGENT, stepId: 'verify' })
@@ -78,7 +80,7 @@ await host.emit(
   exec('memo_digest', AGENT, { dir: cwd, book: BOOK, chapter: CHAPTER }, 'acc-digest'),
   result({
     ok: true,
-    receipt: { kind: 'digest', artifactId: 'digest:ch13:v1', revision: 21, hash: 'sha256:feed' },
+    receipt: { kind: 'digest', artifactId: 'digest:ch13:v1', revision: 21, hash: TEXT_HASH },
     cards: [{ gist: '旧友重逢' }, { gist: '雪夜' }],
   }),
 )
@@ -94,7 +96,7 @@ const receipts = await readReceipts(cwd, started.run.runId)
 const stepRows = run.steps.map((step) => `| ${step.id} | ${step.state} | ${step.verified === true ? 'verified' : step.verified === false ? 'claimed' : '—'} | ${step.receipt?.artifactId ?? step.receipt?.path ?? '—'} |`)
 const receiptRows = receipts.map((receipt) => `| ${receipt.seq} | ${receipt.tool} | ${receipt.agentId} | ${receipt.book ?? '—'} | ${receipt.isError ? 'error' : 'ok'} |`)
 
-const markdown = `# conductor 0.1.0 · 模拟验收（2026-11-21）
+const markdown = `# conductor · 模拟验收（${new Date().toISOString().slice(0, 10)}）
 
 > 口径：**模拟验收**，不是真实 DSH 宿主验收。使用确定性假服务 + 合成 \`tools/result\`，走完
 > \`preflight → await_author → write → segment → verify → digest → close\`；证明状态机、收据归属、

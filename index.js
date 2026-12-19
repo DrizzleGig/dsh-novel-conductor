@@ -1,25 +1,39 @@
-// dsh-novel-conductor — 故事总控（v0.2.1）
+// dsh-novel-conductor — 故事总控
 //
 // 只读兄弟插件的服务，不写任何兄弟账本；自己的状态只写
-// <workspace>/.dsh-novel-conductor/runs/<runId>/。
+// <workspace>/.dsh-novel-conductor/books/<bookId>/runs/<runId>/。
 // 每一步的“完成”必须由宿主 tools/result 收据 + 服务回查证明。
 
 import { toolDefinitions } from './lib/tools.js'
 import { findActiveRun, normalizeCwd } from './lib/run-store.js'
 import { flushPending, getRunStatus, statusView } from './lib/run-machine.js'
-import { activeRunOf, clearRun } from './lib/session.js'
-import { enqueueRaw } from './lib/receipt-bus.js'
+import { activeRunOf, clearRun, noteRun } from './lib/session.js'
+import { drainRaw, enqueueRaw } from './lib/receipt-bus.js'
 import { createScopeManager } from './lib/scope-manager.js'
 import { acquireLock, LockError, lockStatus } from './lib/locks.js'
-import { assertPathInside, checkBookArgs } from './lib/scope.js'
+import { assertPathInside, canonicalPath, checkBookArgs } from './lib/scope.js'
 import { isManagedTool, isWriteTool } from './lib/effects.js'
-import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { readFileSync } from 'node:fs'
 
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
-const TOOL_PREFIXES = ['beat_', 'memo_', 'voice_', 'fic_']
+// Voice 0.4 resolves a path against the host process, so only attest the
+// actual registered file. A check from workId alone has no observable input.
+async function voiceFileHash(exec, run) {
+  const args = exec.arguments
+  if (!run?.chapter?.path || run.currentStep !== 'verify' || !args?.path || args.text?.trim()) return null
+  try {
+    const file = join(run.cwd, run.chapter.path)
+    if (canonicalPath(args.path) !== canonicalPath(file)) return null
+    await assertPathInside(run.cwd, file)
+    return 'sha1:' + createHash('sha1').update(await readFile(file)).digest('hex')
+  } catch {
+    return null
+  }
+}
 
 /** 会话键：DSH 里 agent.id 就是 session id，但两种形态都接受。 */
 const sessionKeyOf = (agent) => {
@@ -58,13 +72,14 @@ const SKILL = {
     '   - 写同人/改编时才写 `"fanfic"`；工作区里有两个以上同人项目时还要给 `fanfic_project`（目录名，如 `douluo`），否则会明确报歧义而不是猜一本。',
     '   - 如果返回 `state:"awaiting_author"`，说明 beat 还有待拍板决策。先请作者在 beat 里拍板，再 `cue_run({action:"resume"})`，不要直接写正文。',
     '   - 看当前可用插件/工具：`cue_tools({query})`；调未适配工具：`cue_call({tool,args})`。网关会注入 `book`/`bookId`/`dir` 并落收据；未声明状态的第三方工具默认拒绝。',
-    '2. `cue_step({stepId:"write", artifact:{path,chars,sha1}})`：正文先保存成文件，再提交。conductor 只认文件存在、字数、sha1。',
-    '3. 调 `beat_segment`，再 `cue_step({stepId:"segment", artifact:{artifactId}})`。conductor 会从宿主收据里找 `beat_segment`，并用 `novelBeat.getArtifact` 回查；没有收据会记 `claimed`。',
-    '4. 调 `beat_verify`（以及需要的 `voice_check`），再 `cue_step({stepId:"verify"})`。`beat_verify` 必须 `verified:true`；`ok:true` 不等于通过。',
+    '2. `cue_step({runId, stepId:"write", artifact:{path,chars,sha1}})`：正文先保存成文件，再提交。conductor 只认文件存在、字数、sha1。',
+    '3. 调 `beat_segment`，再 `cue_step({runId, stepId:"segment", artifact:{artifactId}})`。conductor 会从宿主收据里找 `beat_segment`，并用 `novelBeat.getArtifact` 回查；没有收据会记 `claimed`。',
+    '   - voice_check 用 action:lint 和本次 write 的完整原文 text 或同一文件的绝对 path，带 book、chapter、dir。',
+    '4. 调 `beat_verify`（以及需要的 `voice_check`），再 `cue_step({runId, stepId:"verify"})`。`beat_verify` 必须 `verified:true`；`ok:true` 不等于通过。',
     '   - 如果本 run 的 `required_capabilities` 里有 `fanfic`：必须再调一次 `fic_check({chapter, text, source:"canon"})`。conductor 只认 `pass:true`；`source` 不是 `canon` 或没有整数 `revision` 的收据会被判为不可信（夹具数据不算真书验收）。',
     '   - `fic_check` 的 `status:"completed"` 只表示执行成功，`pass` 才是内容结论；作者已忽略（waiver）的条目在服务端已应用，不要自己再过滤。',
-    '5. 调 `memo_digest`，再 `cue_step({stepId:"digest"})`。conductor 会回读 fade 的 revision。',
-    '6. `cue_step({stepId:"close"})`：所有必需步骤 done 且 verified 才能收尾。',
+    '5. 调 `memo_digest`，再 `cue_step({runId, stepId:"digest"})`。conductor 会回读 fade 的 revision。',
+    '6. `cue_step({runId, stepId:"close"})`：所有必需步骤 done 且 verified 才能收尾。',
     '',
     '## 硬规矩',
     '',
@@ -91,6 +106,15 @@ export async function apply(ctx) {
   const agents = ctx.get('agents')
   const scope = createScopeManager(ctx)
   const agentDirs = new Map()
+  const checkedFiles = new WeakMap()
+
+  async function restoreRun(agent) {
+    const binding = await scope.ensure(agent)
+    if (!binding) return
+    const run = await findActiveRun(binding.workspace, agent.id, binding.bookId)
+    if (run) noteRun(run)
+    else clearRun(agent.id)
+  }
   const skillDisposers = new Map()
   const gatedAgents = new Set()
   const restrictedAgents = new Set()
@@ -198,8 +222,14 @@ export async function apply(ctx) {
         if (!isDriving(agent.id)) return next()
         const binding = scope.get(agent)
         if (!binding) return next()
-        if (!isWriteTool(exec.name)) return next()
         const run = activeRunOf(agent.id)
+        if (exec.name === 'voice_check' && exec.arguments?.path) {
+          const before = await voiceFileHash(exec, run)
+          const result = await next()
+          if (before && before === await voiceFileHash(exec, run)) checkedFiles.set(exec.token ?? exec, before)
+          return result
+        }
+        if (!isWriteTool(exec.name)) return next()
         const flowId = run?.runId ?? `adhoc-${agent.id}`
         let lease
         try {
@@ -254,12 +284,13 @@ export async function apply(ctx) {
     const was = driving.has(sessionId)
     if (on) {
       driving.add(sessionId)
-      await scope.ensure(agent).catch(() => null)
+      await restoreRun(agent).catch(() => null)
       installAgentGates(agent)
       await restrictMultiBook(agent).catch(() => null)
       if (!skillDisposers.has(sessionId)) skillDisposers.set(sessionId, registerSkillFor(agent))
     } else {
       driving.delete(sessionId)
+      drainRaw(agent.id)
       const dispose = skillDisposers.get(sessionId)
       skillDisposers.delete(sessionId)
       try { dispose?.() } catch { /* 技能已随 agent 释放 */ }
@@ -331,7 +362,7 @@ export async function apply(ctx) {
   if (typeof ctx.on === 'function') {
     ctx.effect(() => ctx.on('agent/created', async ({ agent } = {}) => {
       try {
-        await scope.ensure(agent)
+        await restoreRun(agent)
         installAgentGates(agent)
         await restrictMultiBook(agent).catch(() => null)
       } catch {
@@ -354,42 +385,14 @@ export async function apply(ctx) {
     }
   }
 
-  const receiptQueues = new Map()
-
-  function enqueue(key, fn) {
-    const previous = receiptQueues.get(key) ?? Promise.resolve()
-    const next = previous.then(fn, fn).catch(() => {})
-    receiptQueues.set(key, next)
-    next.finally(() => {
-      if (receiptQueues.get(key) === next) receiptQueues.delete(key)
-    })
-    return next
-  }
-
   async function onToolResult(exec, result) {
-    const name = exec?.name
-    if (typeof name !== 'string' || !TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) return
-    const agent = exec?.agent
-    if (!agent?.id) return
-    // 注：接管关着时兄弟插件的工具本来就不可见（装了 conductor 就是总开关），
-    // 所以这里不再按开关过滤收据；收据只挂到「该会话有活动 run」上，见下面的 findActiveRun。
-
-    // Capture synchronously; persistence is drained by cue_step as well, so an
-    // async listener finishing late cannot turn a committed step into claimed.
-    enqueueRaw(exec, result)
-
-    const known = activeRunOf(agent.id)
-    const binding = scope.get(agent)
-    const cwd = known?.cwd ?? await scope.cwdFor(agent) ?? await dirFor(agent)
-    if (!cwd) return
-    let run
-    try {
-      run = await findActiveRun(cwd, agent.id, binding?.bookId ?? null)
-    } catch {
-      return
-    }
-    if (!run) return
-    await enqueue(`${cwd}:${run.runId}`, () => flushPending(ctx, cwd, run.runId, agent.id, run.bookId ?? null))
+    const agentId = exec?.agent?.id
+    const run = activeRunOf(agentId)
+    if (!run || !enqueueRaw(exec, result, checkedFiles.get(exec.token ?? exec))) return
+    // flushPending serializes each run. A concurrent abort can invalidate this event.
+    await flushPending(ctx, run.cwd, run.runId, agentId, run.bookId).catch(error => {
+      if (error?.code !== 'run-changed') ctx.logger?.warn?.('conductor receipt: ' + error.message)
+    })
   }
 
   if (typeof ctx.on === 'function') {
@@ -397,6 +400,10 @@ export async function apply(ctx) {
     ctx.effect(() => ctx.on('agent/disposed', ({ agent }) => {
       const sessionId = sessionKeyOf(agent)
       if (sessionId && driving.delete(sessionId)) emitDrive({ sessionId, driving: false, agent: null })
+      const dispose = skillDisposers.get(sessionId)
+      skillDisposers.delete(sessionId)
+      try { dispose?.() } catch { /* Agent already disposed. */ }
+      drainRaw(agent?.id)
       scope.clear(agent)
       gatedAgents.delete(agent?.id)
       restrictedAgents.delete(agent?.id)
@@ -541,7 +548,7 @@ export async function apply(ctx) {
 
   if (ctx.get('agents')?.list) {
     for (const agent of ctx.get('agents').list()) {
-      await scope.ensure(agent).catch(() => null)
+      await restoreRun(agent).catch(() => null)
       installAgentGates(agent)
       await restrictMultiBook(agent).catch(() => null)
     }

@@ -1,8 +1,8 @@
 # dsh-novel-conductor（故事总控）
 
-[![npm version](https://img.shields.io/npm/v/dsh-novel-conductor)](https://www.npmjs.com/package/dsh-novel-conductor)
-[![license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/DrizzleGig/dsh-novel-conductor/blob/main/LICENSE)
-[![stars](https://img.shields.io/github/stars/DrizzleGig/dsh-novel-conductor)](https://github.com/DrizzleGig/dsh-novel-conductor/stargazers)
+[![npm version](https://img.shields.io/npm/v/dsh-novel-conductor.svg)](https://www.npmjs.com/package/dsh-novel-conductor)
+[![license](https://img.shields.io/npm/l/dsh-novel-conductor.svg)](https://github.com/DrizzleGig/dsh-novel-conductor/blob/main/LICENSE)
+[![stars](https://img.shields.io/github/stars/DrizzleGig/dsh-novel-conductor.svg?style=social)](https://github.com/DrizzleGig/dsh-novel-conductor/stargazers)
 
 > 谁上场、什么时候上，它排；戏怎么走，你定。
 
@@ -17,9 +17,9 @@
 
 没有 conductor，beat / fade / voice 仍可独立使用；装了 conductor，也不会让它们变成子模块。
 
-## 本版本（v0.2.3，2026-11-30）
+## 本版本（v0.2.4，2026-12-20）
 
-> README 发现性补丁：增加「和其他小说工具的区别」段与选型页链接；功能与 0.2.2 相同。
+> [0.2.4 更新记录与升级注意事项](CHANGELOG.md) · 修复作者确认、正文核验、改稿恢复和并发中止。
 
 - **书身份隔离**：`cue_scope` / `/cue scope` 的 `init`、`add`、`bind`、`status`；`book.json` + `bookId`，run 落到 `books/<bookId>/runs/`。
 - **按 agent 注册**：`novel-conductor` 技能只在 `/cue on` 后进入当前会话；普通工作区会话看不到。
@@ -28,7 +28,7 @@
 - **第三方工具网关**：`cue_tools` 发现、`cue_call` 调用（含 MCP 与未适配插件）；`providers.json` 声明 `effects/stateScope`，未声明默认拒绝。
 - **runbook 视图**：`cue_status({view:"runbook"})` 列出阶段、调用、技能与预算。
 - **兄弟版本适配**：beat ≥0.12.0 / fade ≥0.8.0 / voice ≥0.4.0 / fanfic ≥0.4.0；矩阵新增 `version/minVersion/compatible`。
-- 测试 **102/102**；`npm run check` 覆盖新增模块。
+- 测试 **119/119**；`npm run check` 覆盖新增模块。
 - **发布前状态**：真实 DSH 宿主整章验收、COMMON-WRITER 跨包落地、PTC 嵌套仍未完成；见 CHANGELOG「已知限制」。
 
 ### v0.1.4（2026-11-21）
@@ -44,15 +44,15 @@
 - **会话头「故事总控」按钮**：点一下开/关，和 `/cue on|off` 是同一份实现。
 - `/cue status` 第一行报开关状态，没有工作区、没有 run 也能答。
 
-## 状态（0.2.3，发布版）
+## 状态（0.2.4）
 
-- 发布：npm **0.2.3**（registry 为准）；0.2.2 为上一版。
+- 包版本 **0.2.4**，上一版为 0.2.3。线上版本见 [npm](https://www.npmjs.com/package/dsh-novel-conductor)。
 - 7 个工具：`cue_run` / `cue_step` / `cue_status` / `cue_scope` / `cue_locks` / `cue_tools` / `cue_call`。
 - 6 步 + 1 个等待态：`preflight → [await_author] → write → segment → verify → digest → close`。
 - 两种形态：`assist`（有基线插件）与 `solo`（一个都没有）。
 - run 按书落盘：`books/<bookId>/runs/<runId>/`；旧 `runs/<runId>` 仍可读。
 - 收据以宿主 `tools/result(exec, result)` 为准，再通过 `novelBeat.getArtifact` / `novelFade.getArtifact` / `novelFade.getStatus` 回查。
-- `node --test` **102/102**；含 beat 0.9.1 夹具服务、scope/lock/gateway/isolation 测试。
+- `node --test` **119/119**；含 beat 0.9.1 夹具服务、scope/lock/gateway/isolation 测试。
 - **模拟验收**：2026-11-21 PASS（6/6 步、4 条收据、3 个产物），见 [模拟验收报告](docs/acceptance-simulated-2026-11-21.md)。这是确定性假服务 + 合成 `tools/result`，不是真实 DSH 宿主验收。
 - **fanfic（只在同人任务里用）**：`required_capabilities` 不写 `fanfic` 时，conductor 连一次探测都不做；写了才读世界契约，`verify` 只认 `fic_check` 的 `pass:true`（`source:'canon'`、整数 `revision`）。
 - **未做**：右栏面板、真实 DSH 宿主整章验收、COMMON-WRITER 跨包落地、PTC 嵌套、同 cwd 多书写正文（已硬拦）、锁自动回收。
@@ -74,7 +74,7 @@
 
 ## 安装 / 启用
 
-包本身是 DSH host 插件，没有客户端 UI。已发布 npm `dsh-novel-conductor@0.1.0`；本地开发也可以继续用 `link:` 指向本仓库：
+插件包含 DSH 宿主模块和会话头开关。本地开发可以用 `link:` 指向本仓库。
 
 ```json
 "dsh-novel-conductor": "link:D:/Novel-gate/dsh-novel-conductor"
@@ -97,11 +97,12 @@ dsh plugin add dsh-novel-conductor
 1. cue_run({action:"start", book, chapter, required_capabilities:["beat","fade","voice"]})
       ├─ 若 state=awaiting_author：先去 beat 拍板，再 cue_run({action:"resume"})
       └─ 若 blocked：看 capabilityMatrix，缺什么补什么
-2. 把正文保存成文件 → cue_step({stepId:"write", artifact:{path, chars, sha1}})
-3. 调 beat_segment → cue_step({stepId:"segment", artifact:{artifactId}})
-4. 调 beat_verify / voice_check → cue_step({stepId:"verify"})
-5. 调 memo_digest → cue_step({stepId:"digest", artifact:{artifactId}})
-6. cue_step({stepId:"close"})
+   保存返回的 run.runId，以下用 runId 表示。
+2. 把正文保存成文件 → cue_step({runId, stepId:"write", artifact:{path, chars, sha1}})
+3. 调 beat_segment → cue_step({runId, stepId:"segment", artifact:{artifactId}})
+4. 调 beat_verify / voice_check（用本章完整 text 或登记文件的绝对 path，带 dir、book、chapter） → cue_step({runId, stepId:"verify"})
+5. 调 memo_digest（开启原文贮存，等待原文核验通过） → cue_step({runId, stepId:"digest", artifact:{artifactId}})
+6. cue_step({runId, stepId:"close"})
 7. 外部插件/MCP：cue_tools → cue_call({tool,args})
 ```
 
@@ -164,7 +165,7 @@ dsh plugin add dsh-novel-conductor
 
 ```bash
 cd D:/Novel-gate/dsh-novel-conductor
-node --test          # 102 个测试
+node --test          # 119 项测试
 npm run check        # node --check
 ```
 
@@ -179,7 +180,7 @@ npm run check        # node --check
 
 ## 设计依据
 
-- [0.2.x 隔离与调度方案](../docs/方案-conductor-0.2.x-隔离与调度-2026-11-26.md)：书身份、锁、网关、runbook 与验收矩阵。
+- 0.2.x 隔离与调度方案（工作区文件 `docs/方案-conductor-0.2.x-隔离与调度-2026-11-26.md`）：书身份、锁、网关、runbook 与验收矩阵。
 - [适配契约（现实版）](docs/contract.md)：conductor 实际消费的 beat/fade/voice 形状与判定表。
 - [发布前检查清单 0.2.0](docs/release-checklist-0.2.0.md)：已跑门禁与仍未完成的验收。
 - `小说插件系列-conductor-v0.1-开工方案-2026-11-21.md`（Novel-gate 工作区 `docs/`）：本轮范围、切片与 gate。
@@ -194,13 +195,12 @@ npm run check        # node --check
 
 ## 共同作者
 
-v0.1.0 共同作者：[MiyueWinter](https://github.com/MiyueWinter) —— 文案、测试、设计与开发。
+[@MiyueWinter](https://github.com/MiyueWinter) —— v0.1.0 文案、测试、设计与开发。
 
 ## 喜欢它？
 
-如果「故事总控」帮你在长篇写作里把一章的步骤排顺、每一步都有据可查，欢迎在 [GitHub](https://github.com/DrizzleGig/dsh-novel-conductor) 点亮 ⭐，也欢迎 [Issue](https://github.com/DrizzleGig/dsh-novel-conductor/issues) 或 PR。
+如果「故事总控」帮你在长篇写作里把一章的步骤排顺、每一步都有据可查，欢迎在 [GitHub](https://github.com/DrizzleGig/dsh-novel-conductor) 点亮 ⭐，也欢迎 [Issue](https://github.com/DrizzleGig/dsh-novel-conductor/issues) 或 [PR](https://github.com/DrizzleGig/dsh-novel-conductor/pulls)。
 
 ## 许可证
 
 MIT License，见 [LICENSE](LICENSE)。
-

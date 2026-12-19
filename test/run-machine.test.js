@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 
 import { createHost, exec, fakeBeat, fakeFade, fakeVoice, result, workspace, writeFile } from './helpers.mjs'
@@ -9,6 +10,7 @@ import { enqueueRaw } from '../lib/receipt-bus.js'
 const AGENT = 'agent-1'
 const BOOK = '书'
 const CHAPTER = 1
+const FADE_HASH = 'sha256:' + createHash('sha256').update('他推开门。').digest('hex')
 
 async function startBeatRun({ pending = [], artifacts = {}, revision = 10 } = {}) {
   const cwd = await workspace()
@@ -219,14 +221,14 @@ test('voice：pass:false 是内容结果，不是工具执行失败', async () =
 
 test('fade：memo_digest 收据 + revision 回读后 digest 才能完成', async () => {
   const cwd = await workspace()
-  const fade = fakeFade({ revision: 21, artifacts: { 'd-1': { found: true, artifactId: 'd-1', revision: 21, hash: 'h1' } } })
+  const fade = fakeFade({ revision: 21, artifacts: { 'd-1': { found: true, artifactId: 'd-1', revision: 21, hash: FADE_HASH, integrity: 'verified' } } })
   const host = await createHost({ cwd, services: { novelFade: fade } })
   const started = await startRun(host.ctx, { cwd, agentId: AGENT, book: BOOK, chapter: CHAPTER, requiredCapabilities: ['fade'] })
   assert.equal(started.run.state, 'writing')
   const runId = started.run.runId
   await writeFile(cwd, '正文/第1章.md', '他推开门。')
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'write', artifact: { path: '正文/第1章.md' } })
-  await host.emit(exec('memo_digest', AGENT, { book: BOOK, chapter: CHAPTER }, 'd1'), result({ ok: true, receipt: { artifactId: 'd-1', revision: 21, hash: 'h1' }, cards: [{}, {}] }))
+  await host.emit(exec('memo_digest', AGENT, { book: BOOK, chapter: CHAPTER }, 'd1'), result({ ok: true, receipt: { artifactId: 'd-1', revision: 21, hash: FADE_HASH }, cards: [{}, {}] }))
   const digest = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'digest', artifact: { artifactId: 'd-1' } })
   assert.equal(digest.ok, true)
   assert.equal(digest.run.currentStep, 'close')
@@ -299,7 +301,7 @@ test('beat_verify：verified 与 pass 互相矛盾时不能通过', async () => 
 
 test('digest：receipt 里只留卡片数，不复制卡片正文', async () => {
   const cwd = await workspace()
-  const fade = fakeFade({ revision: 21, artifacts: { 'd-1': { found: true, artifactId: 'd-1', revision: 21, hash: 'h1' } } })
+  const fade = fakeFade({ revision: 21, artifacts: { 'd-1': { found: true, artifactId: 'd-1', revision: 21, hash: FADE_HASH, integrity: 'verified' } } })
   const host = await createHost({ cwd, services: { novelFade: fade } })
   const started = await startRun(host.ctx, { cwd, agentId: AGENT, book: BOOK, chapter: CHAPTER, requiredCapabilities: ['fade'] })
   const runId = started.run.runId
@@ -307,7 +309,7 @@ test('digest：receipt 里只留卡片数，不复制卡片正文', async () => 
   await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'write', artifact: { path: '正文/第1章.md' } })
   await host.emit(exec('memo_digest', AGENT, { book: BOOK, chapter: CHAPTER }, 'd1'), result({
     ok: true,
-    receipt: { artifactId: 'd-1', revision: 21, hash: 'h1' },
+    receipt: { artifactId: 'd-1', revision: 21, hash: FADE_HASH },
     cards: [{ gist: '一段正文', quote: '很长的原文'.repeat(50) }, { gist: '第二张' }],
   }))
   const digest = await stepRun(host.ctx, { cwd, runId, agentId: AGENT, stepId: 'digest', artifact: { artifactId: 'd-1' } })
