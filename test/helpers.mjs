@@ -2,7 +2,12 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { apply } from '../index.js'
+
+export const beatRoot = process.env.CONDUCTOR_BEAT_DIR
+  ? pathToFileURL(path.resolve(process.env.CONDUCTOR_BEAT_DIR) + path.sep)
+  : new URL('../../dsh-novel-beat/', import.meta.url)
 
 export async function workspace(prefix = 'conductor-test-') {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix))
@@ -87,13 +92,18 @@ export async function createHost({ cwd, services = {}, agents = [] } = {}) {
   const commands = []
   const skills = []
   const listeners = []
+  const provided = new Map()
   const ctx = {
+    provide(name, service) {
+      provided.set(name, service)
+      return () => provided.delete(name)
+    },
     get(name) {
       if (name === 'workingDirectory') return { ensure: async () => cwd }
       if (name === 'agents') return { list: () => agents }
       if (name === 'commands') return { register(command) { commands.push(command); return () => {} } }
       if (name === 'skills') return { register(skill) { skills.push(skill); return () => {} } }
-      return services[name] ?? null
+      return provided.get(name) ?? services[name] ?? null
     },
     effect(fn) {
       const dispose = fn()

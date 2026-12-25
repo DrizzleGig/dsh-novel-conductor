@@ -16,8 +16,11 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileS
 import { apply as applyFade } from '../../dsh-novel-fade/index.js'
 import { apply as applyVoice } from '../../dsh-novel-voice/index.js'
 import { apply as applyFanfic } from '../../dsh-novel-fanfic/index.js'
-import { apply as applyBeat } from 'file:///D:/插件/plugins/novel-beat/index.js'
+import { beatRoot } from './helpers.mjs'
 import { apply as applyConductor } from '../index.js'
+
+// Default to this workspace's sibling, with an explicit override for testing a release.
+const { apply: applyBeat } = await import(new URL('index.js', beatRoot))
 
 const noop = () => {}
 

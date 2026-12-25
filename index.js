@@ -10,6 +10,7 @@ import { flushPending, getRunStatus, statusView } from './lib/run-machine.js'
 import { activeRunOf, clearRun, noteRun } from './lib/session.js'
 import { drainRaw, enqueueRaw } from './lib/receipt-bus.js'
 import { createScopeManager } from './lib/scope-manager.js'
+import { readPanel } from './lib/panel.js'
 import { acquireLock, LockError, lockStatus } from './lib/locks.js'
 import { assertPathInside, canonicalPath, checkBookArgs } from './lib/scope.js'
 import { isManagedTool, isWriteTool } from './lib/effects.js'
@@ -384,11 +385,17 @@ export async function apply(ctx) {
           version: VERSION,
           service_version: 1,
           readOnly: true,
-          capabilities: ['conductor.drive'],
+          capabilities: ['conductor.drive', 'conductor.panel'],
         }
       },
       /** 这个会话是否由故事总控调度（兄弟插件在工具门里 OR 它）。 */
       isDriving,
+      async panel(agent) {
+        const cwd = workingDirectory?.get
+          ? await workingDirectory.get(agent.session ?? agent)
+          : await scope.cwdFor(agent)
+        return readPanel(agent, cwd, scope.get(agent))
+      },
       /** 订阅接管状态：({ sessionId, driving, agent }) => void，返回取消订阅。 */
       onDriveChange,
     }))
@@ -489,7 +496,7 @@ export async function apply(ctx) {
         if (verb === 'scope') {
           const rest = raw.split(/\s+/).filter(Boolean).slice(1)
           const sub = String(rest[0] ?? 'status').toLowerCase()
-          const book = rest[1]
+          const book = raw.replace(/^scope\s+\S+\s*/i, '').trim() || undefined
           const cwd = await scope.cwdFor(agent) ?? await dirFor(agent)
           if (!cwd) return { kind: 'error', text: '拿不到当前工作区，无法处理书身份。' }
           try {

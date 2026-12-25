@@ -17,9 +17,18 @@
 
 没有 conductor，beat / fade / voice 仍可独立使用；装了 conductor，也不会让它们变成子模块。
 
-## 本版本（v0.2.5）
+## 会话头与右栏
 
-> [0.2.5 更新记录与升级注意事项](CHANGELOG.md) · 核对登记稿与校验稿，收尾回查未决岔路，适配 DSH 会话工具过滤和网关。
+进入已有会话后，点书本图标或“故事总控”查看本章，点旁边的小开关控制本会话的写作工具。打开面板不改变开关。宿主没有右栏服务时仍可用会话头开关。
+
+- **第一次使用**。先确认工作区。输入书名，复制建书命令，粘贴到当前会话并发送。书名可包含空格。开启总控，选择章号，复制开章提示。发送前可以修改要求。
+- **写到一半**。点进度中的任一步查看说明。只有本章需要的步骤才会出现。“待核实”表示 AI 已报告完成，但总控缺少核验凭据。此时先让 AI 说明缺什么。
+- **等你拍板**。侧栏显示最近记录的待选问题。宿主已注册拍板台时可直接过去。决定后请 AI 恢复本章，刷新查看进度。复制提示不会自动发送、替你拍板或写入正文。
+- **暂时断开**。状态未知时点击重试只会重新读取。也可以用 `/cue status` 核对。关闭总控保留已记录的章节进度。
+
+## 本版本（v0.2.6）
+
+> [0.2.6 更新记录与升级注意事项](CHANGELOG.md) · 在右栏查看本章进度与待办，分开操作查看和启停，减少长篇历史记录的重复读取。
 
 - **书身份隔离**：`cue_scope` / `/cue scope` 的 `init`、`add`、`bind`、`status`；`book.json` + `bookId`，run 落到 `books/<bookId>/runs/`。
 - **按 agent 注册**：`novel-conductor` 技能只在 `/cue on` 后进入当前会话；普通工作区会话看不到。
@@ -28,7 +37,7 @@
 - **第三方工具网关**：`cue_tools` 发现、`cue_call` 调用（含 MCP 与未适配插件）；`providers.json` 声明 `effects/stateScope`，未声明默认拒绝。
 - **runbook 视图**：`cue_status({view:"runbook"})` 列出阶段、调用、技能与预算。
 - **兄弟版本适配**：beat ≥0.12.0 / fade ≥0.8.0 / voice ≥0.4.0 / fanfic ≥0.4.0；矩阵新增 `version/minVersion/compatible`。
-- 真实宿主测试使用隔离的 DSH CLI 和本地脚本。自动化测试与宿主验收的范围见下文。
+- 真实宿主测试使用隔离的 DSH Web、CLI 和本地脚本。自动化测试与宿主验收的范围见下文。
 
 ### v0.1.4（2026-11-21）
 
@@ -43,9 +52,9 @@
 - **会话头「故事总控」按钮**：点一下开/关，和 `/cue on|off` 是同一份实现。
 - `/cue status` 第一行报开关状态，没有工作区、没有 run 也能答。
 
-## 状态（0.2.5）
+## 状态（0.2.6）
 
-- 包版本 **0.2.5**，上一版为 0.2.4。线上版本见 [npm](https://www.npmjs.com/package/dsh-novel-conductor)。
+- 包版本 **0.2.6**，上一版为 0.2.5。线上版本见 [npm](https://www.npmjs.com/package/dsh-novel-conductor)。
 - 7 个工具：`cue_run` / `cue_step` / `cue_status` / `cue_scope` / `cue_locks` / `cue_tools` / `cue_call`。
 - 6 步 + 1 个等待态：`preflight → [await_author] → write → segment → verify → digest → close`。
 - 两种形态：`assist`（有基线插件）与 `solo`（一个都没有）。
@@ -54,7 +63,7 @@
 - `node --test` 覆盖正文与收据绑定、岔路失效、跨书隔离、锁、开关和网关。
 - **模拟验收**：2026-11-21 PASS（6/6 步、4 条收据、3 个产物），见 [模拟验收报告](docs/acceptance-simulated-2026-11-21.md)。这是确定性假服务 + 合成 `tools/result`，不是真实 DSH 宿主验收。
 - **fanfic（只在同人任务里用）**：`required_capabilities` 不写 `fanfic` 时，conductor 连一次探测都不做；写了才读世界契约，`verify` 只认 `fic_check` 的 `pass:true`（`source:'canon'`、整数 `revision`）。
-- **未做**：右栏面板、桌面交互整章验收、COMMON-WRITER 跨包落地、PTC 嵌套、同 cwd 多书写正文（已硬拦）、锁自动回收。
+- **当前限制**。同一工作区多书写正文仍被阻止。尚未完成桌面端多插件整章验收、跨插件统一写锁、PTC 嵌套调用与锁自动回收。
 
 ### Codex 只读复审（2026-11-21）
 
@@ -73,7 +82,7 @@
 
 ## 安装 / 启用
 
-插件包含 DSH 宿主模块和会话头开关。本地开发可以用 `link:` 指向本仓库。
+插件包含 DSH 宿主模块、会话头开关和右栏。部分市场条目仍沿用旧名“舞台监督”（Stage Manager），请认准包名 `dsh-novel-conductor`。本地开发可以用 `link:` 指向本仓库。
 
 ```json
 "dsh-novel-conductor": "link:D:/Novel-gate/dsh-novel-conductor"
@@ -172,16 +181,21 @@ dsh plugin add dsh-novel-conductor
 cd D:/Novel-gate/dsh-novel-conductor
 node --test          # 自动化测试
 npm run check        # node --check
+npm run acceptance   # 模拟完整章节
+npm run test:ui      # 无头 Edge 点击回归
 ```
 
-测试分四层：
+集成测试使用相邻的 Beat、Fade、Voice、Fanfic 仓库。可将 `CONDUCTOR_BEAT_DIR` 设为另一份 Beat 仓库的根目录以复测兼容性。界面回归需在测试环境提供 React 18、React DOM 18、playwright-core 和 Edge，可用 `NODE_PATH` 指向现有依赖目录。运行 `npm run test:ui -- <输出目录>` 可保留截图。
+
+主要测试包括
 
 - `test/run-machine.test.js`：状态机、收据、close gate、resume/revert；
 - `test/receipt.test.js` / `run-store.test.js` / `adapters.test.js`：纯函数与存储；
 - `test/scope.test.js` / `locks.test.js` / `book-run.test.js` / `gateway.test.js` / `isolation.test.js`：书身份、锁、网关与作用域门；
-- `test/integration/beat-receipt.test.js`：真实 `novelBeat` 0.9.1 只读服务 + 临时账本 + 合成 `tools/result`。
+- `test/integration/beat-receipt.test.js` 使用指定版本的 Beat 只读服务、临时账本和合成工具回执。
+- `test/panel.test.mjs` 检查按书与会话隔离的摘要。`scripts/check-interactions.mjs` 在 Edge 中加载实际客户端，使用模拟宿主槽位和传输层，调用本插件的命令、工具和只读服务。
 
-**验收范围**包括模拟验收、真实插件服务集成测试和隔离的 DSH 0.3.0-rc.4 命令行整章测试。宿主测试由本地脚本提供临时正文和调用顺序，DSH 实际执行工具并写入账本。未评估模型自主写章或桌面界面。
+**验收范围**包括模拟整章流程、真实插件服务集成和无头 Edge 交互回归。在隔离的 DSH 0.3.0-rc.4 Web 宿主中，用本地脚本和合成资料验证了建书、开章、开关同步、关闭重开右栏和切换会话。此前的命令行整章测试见 0.2.5 记录。真实模型自主写章和桌面端四插件整章联动仍需单独验证。
 
 ## 设计依据
 

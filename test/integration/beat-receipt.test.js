@@ -5,14 +5,15 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { createReadOnlyService } from '../../../../插件/novel-beat-090/lib/service.js'
-import { createHost, exec, result, writeFile } from '../helpers.mjs'
+import { beatRoot, createHost, exec, result, writeFile } from '../helpers.mjs'
 import { startRun, stepRun } from '../../lib/run-machine.js'
 import { readReceipts } from '../../lib/run-store.js'
 
 const AGENT = 'agent-1'
 const BOOK = '服务契约书'
 const AT = '2026-11-19T08:00:00.000Z'
+const { createReadOnlyService } = await import(new URL('lib/service.js', beatRoot))
+const { version } = JSON.parse(await fs.readFile(new URL('package.json', beatRoot), 'utf8'))
 
 async function beatFixture() {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'conductor-real-beat-'))
@@ -59,7 +60,7 @@ async function beatFixture() {
 
 function service() {
   return createReadOnlyService({
-    version: '0.9.1',
+    version,
     gateFromBook: () => ({ chapters: {} }),
   })
 }
@@ -73,7 +74,7 @@ test('真实 beat 服务：preflight 读到 revision/canon，segment 用 getArti
   assert.equal(started.ok, true)
   assert.equal(started.run.state, 'writing')
   assert.equal(started.run.capabilityMatrix.beat.installed, true)
-  assert.equal(started.run.capabilityMatrix.beat.version, '0.9.1')
+  assert.equal(started.run.capabilityMatrix.beat.version, version)
   assert.equal(started.run.capabilityMatrix.beat.revision, 17)
   assert.match(started.context.markdown, /林砚/)
 

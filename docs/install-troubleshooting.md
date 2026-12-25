@@ -22,19 +22,22 @@ EPERM: operation not permitted, rename
 1. 确认 profile 的 `node_modules/dsh-novel-conductor` 是 junction：
 
    ```powershell
-   Get-Item "C:\Users\liyicheng\.dsh\profiles\desktop\node_modules\dsh-novel-conductor" |
-     Select-Object Name, LinkType, Target
+   $homeDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
+   $link = Join-Path $homeDir 'profiles\desktop\node_modules\dsh-novel-conductor'
+   Get-Item -LiteralPath $link | Select-Object Name, LinkType, Target
    ```
 
-2. 把残留 junction 移走（只删链接，不动源码）：
+2. 核对上一步的目录和目标，确认是旧的本地开发链接后，将链接改名保留备查。
 
    ```powershell
-   cmd /c rmdir "C:\Users\liyicheng\.dsh\profiles\desktop\node_modules\dsh-novel-conductor"
+   if ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') {
+     Rename-Item -LiteralPath $link -NewName 'dsh-novel-conductor.previous-link'
+   }
    ```
 
    如果提示被占用，完全退出 DSH（包括托盘）后再做。
 
-3. 重新从插件市场/`plugin_manager install_bundle` 安装。成功时输出 `+ dsh-novel-conductor 0.1.1`，并出现 `include:novel-conductor`、`fiberPhase=active`。
+3. 从插件市场重新安装。检查包名、版本和插件启用状态。
 
 4. 验证：
 
